@@ -33,7 +33,7 @@ function createGuard(
   const environmentService = {
     isCloud: jest.fn().mockReturnValue(false),
   } as any;
-  const guard = new JwtAuthGuard(reflector, environmentService);
+  const guard = new JwtAuthGuard(reflector, environmentService, {} as any);
   return { guard, reflector };
 }
 
@@ -273,7 +273,7 @@ describe('JwtAuthGuard.handleRequest', () => {
       }),
     } as any;
     const environmentService = { isCloud: jest.fn().mockReturnValue(false) } as any;
-    const guard = new JwtAuthGuard(reflector, environmentService);
+    const guard = new JwtAuthGuard(reflector, environmentService, {} as any);
 
     expect(() =>
       guard.handleRequest(null, oauthUser(['read']), null, createCtx()),

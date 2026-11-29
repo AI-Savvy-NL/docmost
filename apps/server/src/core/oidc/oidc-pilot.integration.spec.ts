@@ -26,7 +26,8 @@ import {
   FastifyAdapter,
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
-import { ValidationPipe } from '@nestjs/common';
+import { UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ApiKeyService } from '../api-key/api-key.service';
 import { Reflector } from '@nestjs/core';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import cookie from '@fastify/cookie';
@@ -215,6 +216,7 @@ integration('Optional SSO pilot with isolated PostgreSQL', () => {
     const module = await Test.createTestingModule({
       controllers: [WikisavvyOidcController],
       providers: [
+        { provide: ApiKeyService, useValue: { authenticate: async () => { throw new UnauthorizedException(); } } },
         { provide: WikisavvyOidcService, useValue: service },
         { provide: EnvironmentService, useValue: environment },
         {

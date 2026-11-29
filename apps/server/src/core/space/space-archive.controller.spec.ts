@@ -109,7 +109,7 @@ describe.each(handlers)('SpaceController.%s space resolution', (handler) => {
 describe('JwtAuthGuard on the archive handlers', () => {
   const guard = new JwtAuthGuard(new Reflector(), {
     isCloud: () => false,
-  } as any);
+  } as any, {} as any);
 
   const contextFor = (handler: (...args: any[]) => unknown) =>
     ({ getHandler: () => handler, getClass: () => SpaceController }) as any;

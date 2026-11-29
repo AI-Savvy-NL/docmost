@@ -87,6 +87,7 @@ const TemplateList = lazyWithPrefetch(() => import("@/features/template/template
 const TemplateEditor = lazyWithPrefetch(
   () => import("@/features/template/template-detail"),
 );
+const ApiKeysPage = lazyWithPrefetch(() => import("@/features/api-key/api-keys-page"));
 const FavoritesPage = lazyWithPrefetch(() => import("@/pages/favorites/favorites-page"));
 const VerifyEmail = lazyWithPrefetch(() => import("@/ee/pages/verify-email.tsx"));
 const LabelPage = lazyWithPrefetch(() => import("@/pages/label/label-page"));
@@ -213,7 +214,7 @@ export default function App() {
             />
             <Route
               path={"account/api-keys"}
-              element={<FeatureUnavailable feature="API keys" />}
+              element={<ApiKeysPage />}
             />
             <Route
               path={"account/api-keys/authorized-apps"}
@@ -224,7 +225,7 @@ export default function App() {
             <Route path={"members"} element={<WorkspaceMembers />} />
             <Route
               path={"api-keys"}
-              element={<FeatureUnavailable feature="API management" />}
+              element={<ApiKeysPage workspace />}
             />
             <Route path={"groups"} element={<Groups />} />
             <Route path={"groups/:groupId"} element={<GroupInfo />} />

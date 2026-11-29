@@ -8,6 +8,7 @@ import {
   Logger,
   NotFoundException,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { SearchService } from './search.service';
@@ -34,6 +35,7 @@ import { PublicSpaceService } from '../public-space/public-space.service';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { ShareService } from '../share/share.service';
 import { ShareRepo } from '@docmost/db/repos/share/share.repo';
+import { PersonalApiKeyRead } from '../../common/decorators/personal-api-key-read.decorator';
 
 @UseGuards(JwtAuthGuard)
 @Controller('search')
@@ -54,6 +56,7 @@ export class SearchController {
   @HttpCode(HttpStatus.OK)
   @Post()
   @OAuthScope('read')
+  @PersonalApiKeyRead()
   async pageSearch(
     @Body() searchDto: SearchDTO,
     @AuthUser() user: User,
@@ -88,11 +91,17 @@ export class SearchController {
   @HttpCode(HttpStatus.OK)
   @Post('suggest')
   @OAuthScope('read')
+  @PersonalApiKeyRead()
   async searchSuggestions(
     @Body() dto: SearchSuggestionDTO,
     @AuthUser() user: User,
     @AuthWorkspace() workspace: Workspace,
+    @Req() request?: { user?: { apiKey?: { personal?: boolean } } },
   ) {
+    if (request?.user?.apiKey?.personal) {
+      dto.includeUsers = false;
+      dto.includeGroups = false;
+    }
     return this.searchService.searchSuggestions(dto, user.id, workspace.id);
   }
 

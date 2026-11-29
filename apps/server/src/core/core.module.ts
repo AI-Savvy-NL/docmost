@@ -33,6 +33,7 @@ import { WikisavvyLicensingModule } from './licensing/licensing.module';
 import { WikisavvyPagePermissionModule } from './page-permissions/page-permission.module';
 import { WikisavvyOidcModule } from './oidc/oidc.module';
 import { TemplateModule } from './template/template.module';
+import { ApiKeyModule } from './api-key/api-key.module';
 
 @Module({
   imports: [
@@ -40,6 +41,7 @@ import { TemplateModule } from './template/template.module';
     WikisavvyPagePermissionModule,
     WikisavvyOidcModule,
     TemplateModule,
+    ApiKeyModule,
     UserModule,
     AuthModule,
     WorkspaceModule,

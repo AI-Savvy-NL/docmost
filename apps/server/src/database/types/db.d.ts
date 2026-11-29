@@ -51,6 +51,7 @@ export interface Announcements {
 }
 
 export interface ApiKeys {
+  credentialHash: string | null;
   createdAt: Generated<Timestamp>;
   deletedAt: Timestamp | null;
   expiresAt: Timestamp | null;

@@ -54,6 +54,7 @@ import {
 } from '../../integrations/audit/audit.service';
 import { getPageTitle } from '../../common/helpers';
 import { ApiKeyScope } from '../../common/decorators/api-key-scope.decorator';
+import { PersonalApiKeyRead } from '../../common/decorators/personal-api-key-read.decorator';
 
 @UseGuards(JwtAuthGuard)
 @Controller('pages')
@@ -72,6 +73,7 @@ export class PageController {
   @HttpCode(HttpStatus.OK)
   @Post('/info')
   @OAuthScope('read')
+  @PersonalApiKeyRead()
   async getPage(@Body() dto: PageInfoDto, @AuthUser() user: User) {
     const page = await this.pageRepo.findById(dto.pageId, {
       includeSpace: true,

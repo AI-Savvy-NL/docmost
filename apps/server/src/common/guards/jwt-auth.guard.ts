@@ -20,6 +20,8 @@ import { JwtType } from '../../core/auth/dto/jwt-payload';
 import { Reflector } from '@nestjs/core';
 import { EnvironmentService } from '../../integrations/environment/environment.service';
 import { addDays } from 'date-fns';
+import { ApiKeyService } from '../../core/api-key/api-key.service';
+import { PERSONAL_API_KEY_READ } from '../decorators/personal-api-key-read.decorator';
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {
@@ -28,6 +30,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
   constructor(
     private reflector: Reflector,
     private environmentService: EnvironmentService,
+    private readonly apiKeys: ApiKeyService,
   ) {
     super();
   }
@@ -42,7 +45,28 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       return true;
     }
 
+    const request = context.switchToHttp().getRequest();
+    const header = request.headers?.authorization;
+    if (typeof header === 'string' && /^Bearer wsk_/i.test(header)) {
+      if (request.cookies?.authToken || !/^Bearer wsk_[^\s]+$/i.test(header)) {
+        throw new UnauthorizedException();
+      }
+      return this.authenticatePersonalKey(header.slice(7), request, context);
+    }
     return super.canActivate(context);
+  }
+
+  private async authenticatePersonalKey(
+    credential: string,
+    request: any,
+    context: ExecutionContext,
+  ) {
+    const user = await this.apiKeys.authenticate(
+      credential,
+      request.raw?.workspaceId,
+    );
+    request.user = this.handleRequest(null, user, null, context);
+    return true;
   }
 
   handleRequest(err: any, user: any, info: any, ctx: ExecutionContext) {
@@ -63,6 +87,25 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       );
     }
 
+    if (user.authType === JwtType.API_KEY && user.apiKey?.personal === true) {
+      const allowed = this.reflector.get<boolean>(
+        PERSONAL_API_KEY_READ,
+        ctx.getHandler(),
+      );
+      const scopes = user.apiKey.scopes;
+      if (
+        !allowed ||
+        !Array.isArray(scopes) ||
+        scopes.length !== 1 ||
+        scopes[0] !== 'read'
+      ) {
+        throw new ForbiddenException(
+          'Personal API keys cannot access this endpoint',
+        );
+      }
+      return user;
+    }
+
     if (user.oauth) {
       const required = this.reflector.getAllAndOverride<
         OAuthRouteScope | undefined
@@ -71,7 +114,9 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         this.logger.warn(
           `oauth scope check: no @OAuthScope metadata on ${ctx.getClass()?.name}.${ctx.getHandler()?.name}`,
         );
-        throw new ForbiddenException('OAuth tokens cannot access this endpoint');
+        throw new ForbiddenException(
+          'OAuth tokens cannot access this endpoint',
+        );
       }
       const scopes: string[] = user.oauth.scopes ?? [];
       const satisfied =

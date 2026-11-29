@@ -38,6 +38,15 @@ vi.mock("@/ee/api-key/pages/workspace-api-keys", () => ({
 vi.mock("@/features/audit/pages/audit-log.tsx", () => ({
   default: () => <div>Independent owner audit history</div>,
 }));
+vi.mock("@/features/api-key/api-keys-page", () => ({
+  default: ({ workspace }: { workspace?: boolean }) => (
+    <div>
+      {workspace
+        ? "Independent workspace API keys"
+        : "Independent personal API keys"}
+    </div>
+  ),
+}));
 vi.mock("@/ee/audit/pages/audit-logs.tsx", () => ({
   default: () => <div>Legacy sales screen</div>,
 }));
@@ -85,9 +94,7 @@ describe("Independent unavailable feature routes", () => {
     "/settings/ai",
     "/settings/ai/mcp",
     "/settings/announcements",
-    "/settings/account/api-keys",
     "/settings/account/api-keys/authorized-apps",
-    "/settings/api-keys",
     "/settings/audit/siem",
     "/settings/siem",
   ])(
@@ -107,8 +114,19 @@ describe("Independent unavailable feature routes", () => {
   );
   it("routes audit history to the independently owned viewer", async () => {
     show("/settings/audit");
-    expect(await screen.findByText("Independent owner audit history")).toBeTruthy();
+    expect(
+      await screen.findByText("Independent owner audit history"),
+    ).toBeTruthy();
     expect(screen.queryByText("Legacy sales screen")).toBeNull();
+  });
+  it.each([
+    ["/settings/account/api-keys", "Independent personal API keys"],
+    ["/settings/api-keys", "Independent workspace API keys"],
+  ])("routes %s to independent API-key management", async (path, label) => {
+    show(path);
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.queryByText("Legacy sales screen")).toBeNull();
+    expect(screen.queryByText("Not implemented yet")).toBeNull();
   });
   it("keeps existing security controls reachable", async () => {
     show("/settings/security");

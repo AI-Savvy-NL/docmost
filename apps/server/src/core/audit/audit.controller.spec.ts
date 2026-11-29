@@ -38,7 +38,7 @@ describe('Independent audit history boundary', () => {
   it('requires an interactive authenticated session, not API/OAuth credentials', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, WikisavvyAuditController)).toContain(JwtAuthGuard);
     expect(Reflect.getMetadata(REQUIRE_SESSION_AUTH_KEY, WikisavvyAuditController)).toBe(true);
-    const guard = new JwtAuthGuard(new Reflector(), {} as any);
+    const guard = new JwtAuthGuard(new Reflector(), {} as any, {} as any);
     const context = { getClass: () => WikisavvyAuditController, getHandler: () => WikisavvyAuditController.prototype.list } as any;
     for (const authType of [JwtType.API_KEY, JwtType.OAUTH_ACCESS]) {
       expect(() => guard.handleRequest(null, { user: owner, workspace, authType }, null, context)).toThrow('interactive user session');

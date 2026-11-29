@@ -1,7 +1,8 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { BadRequestException, ConflictException, ForbiddenException, Global, Module, NotFoundException, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Global, Module, NotFoundException, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ApiKeyService } from '../api-key/api-key.service';
 import { CamelCasePlugin, Kysely, sql } from 'kysely';
 import { PostgresJSDialect } from 'kysely-postgres-js';
 import * as postgres from 'postgres';
@@ -607,6 +608,7 @@ integration('Page permission policy with isolated PostgreSQL', () => {
         controllers: [WikisavvyPagePermissionController],
         providers: [
           JwtStrategy,
+          { provide: ApiKeyService, useValue: { authenticate: async () => { throw new UnauthorizedException(); } } },
           { provide: WikisavvyPagePermissionService, useValue: management },
           { provide: UserRepo, useValue: new UserRepo(db as any) },
           { provide: WorkspaceRepo, useValue: { findById: async (id: string) => id === workspaceId ? { id } : undefined } },
@@ -685,6 +687,7 @@ integration('Page permission policy with isolated PostgreSQL', () => {
     });
     it('constructs the actual module and runs its real service/policy/effects dependency graph', async () => {
       const providers = [
+        { provide: ApiKeyService, useValue: { authenticate: async () => { throw new UnauthorizedException(); } } },
         { provide: KYSELY_MODULE_CONNECTION_TOKEN(), useValue: db },
         { provide: PageRepo, useValue: pages },
         { provide: UserRepo, useValue: new UserRepo(db as any) },

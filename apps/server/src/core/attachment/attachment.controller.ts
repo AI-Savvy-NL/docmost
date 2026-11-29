@@ -71,6 +71,7 @@ import {
   IAuditService,
 } from '../../integrations/audit/audit.service';
 import { ApiKeyScope } from '../../common/decorators/api-key-scope.decorator';
+import { PersonalApiKeyRead } from '../../common/decorators/personal-api-key-read.decorator';
 
 @Controller()
 export class AttachmentController {
@@ -193,6 +194,7 @@ export class AttachmentController {
   @UseGuards(JwtAuthGuard)
   @Get('/files/:fileId/:fileName')
   @OAuthScope('read')
+  @PersonalApiKeyRead()
   async getFile(
     @Req() req: FastifyRequest,
     @Res() res: FastifyReply,
