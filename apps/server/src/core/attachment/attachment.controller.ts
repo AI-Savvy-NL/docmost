@@ -72,6 +72,7 @@ import {
 } from '../../integrations/audit/audit.service';
 import { ApiKeyScope } from '../../common/decorators/api-key-scope.decorator';
 import { PersonalApiKeyRead } from '../../common/decorators/personal-api-key-read.decorator';
+import { PersonalApiKeyWrite } from '../../common/decorators/personal-api-key-write.decorator';
 
 @Controller()
 export class AttachmentController {
@@ -94,6 +95,7 @@ export class AttachmentController {
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('files/upload')
+  @PersonalApiKeyWrite()
   @UseInterceptors(FileInterceptor)
   async uploadFile(
     @Req() req: any,
@@ -129,7 +131,7 @@ export class AttachmentController {
 
     const page = await this.pageRepo.findById(pageId);
 
-    if (!page) {
+    if (!page || (req.user?.apiKey?.personal === true && page.deletedAt)) {
       throw new NotFoundException('Page not found');
     }
 
@@ -145,6 +147,13 @@ export class AttachmentController {
     const type = file.fields?.type?.value;
     const isCover = type === AttachmentType.PageCover;
     const isFile = type === undefined || type === AttachmentType.File;
+    if (
+      req.user?.apiKey?.personal === true &&
+      (attachmentId !== undefined || !isFile)
+    )
+      throw new BadRequestException(
+        'Personal API keys may upload new regular attachments only',
+      );
     if ((!isFile && !isCover) || (isCover && attachmentId)) {
       throw new BadRequestException('Invalid attachment type');
     }

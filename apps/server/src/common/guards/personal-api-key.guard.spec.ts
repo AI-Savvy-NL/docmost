@@ -3,6 +3,7 @@ import {
   ExecutionContext,
   ForbiddenException,
   Post,
+  SetMetadata,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -21,6 +22,11 @@ class Routes {
   @Post('mutation') mutation() {}
   @Post('oauth-read') @OAuthScope('read') oauthRead() {}
   @Post('session') @PersonalApiKeyRead() @RequireSessionAuth() session() {}
+  @Post('write') @SetMetadata('personalApiKeyWrite', true) write() {}
+  @Post('ambiguous')
+  @PersonalApiKeyRead()
+  @SetMetadata('personalApiKeyWrite', true)
+  ambiguous() {}
 }
 const identity = () => ({
   user: { id: 'user' },
@@ -90,7 +96,14 @@ describe('Personal API-key authentication boundary', () => {
     },
   );
   it.each(
-    [[], ['write'], ['read', 'write'], ['admin']].map((scopes) => ({ scopes })),
+    [
+      [],
+      ['write'],
+      ['write', 'read'],
+      ['read', 'read'],
+      ['read', 'write', 'admin'],
+      ['admin'],
+    ].map((scopes) => ({ scopes })),
   )('refuses unexpected scopes $scopes', ({ scopes }) => {
     const { guard, context } = setup();
     const user = identity();
@@ -98,6 +111,58 @@ describe('Personal API-key authentication boundary', () => {
     expect(() => guard.handleRequest(null, user, null, context)).toThrow(
       ForbiddenException,
     );
+  });
+  it.each(['read', 'write'] as const)(
+    'allows canonical writer on %s marker',
+    (method) => {
+      const { guard, context } = setup(method);
+      const writer = identity();
+      writer.apiKey.scopes = ['read', 'write'];
+      expect(guard.handleRequest(null, writer, null, context)).toBe(writer);
+    },
+  );
+  it('denies read-only credentials on a write marker', () => {
+    const { guard, context } = setup('write');
+    expect(() => guard.handleRequest(null, identity(), null, context)).toThrow(
+      ForbiddenException,
+    );
+  });
+  it.each(['mutation', 'oauthRead', 'session', 'ambiguous'] as const)(
+    'never lets a writer inherit access to %s',
+    (method) => {
+      const { guard, context } = setup(method);
+      const writer = identity();
+      writer.apiKey.scopes = ['read', 'write'];
+      expect(() => guard.handleRequest(null, writer, null, context)).toThrow(
+        ForbiddenException,
+      );
+    },
+  );
+  it('marks only the three reviewed personal-write handlers', () => {
+    const reflector = new Reflector();
+    const marked: string[] = [];
+    for (const controller of [
+      PageController,
+      SearchController,
+      AttachmentController,
+    ]) {
+      for (const name of Object.getOwnPropertyNames(controller.prototype)) {
+        const handler = Object.getOwnPropertyDescriptor(
+          controller.prototype,
+          name,
+        )?.value;
+        if (
+          typeof handler === 'function' &&
+          reflector.get('personalApiKeyWrite', handler)
+        )
+          marked.push(`${controller.name}.${name}`);
+      }
+    }
+    expect(marked.sort()).toEqual([
+      'AttachmentController.uploadFile',
+      'PageController.create',
+      'PageController.update',
+    ]);
   });
   it('allows only the reviewed handler markers', () => {
     const reflector = new Reflector();

@@ -8,6 +8,7 @@ import {
   Modal,
   NumberInput,
   PasswordInput,
+  Select,
   Stack,
   Table,
   Text,
@@ -67,6 +68,7 @@ function ApiKeysPanel({
   const [opened, setOpened] = useState(false);
   const [name, setName] = useState("");
   const [days, setDays] = useState<string | number>(30);
+  const [access, setAccess] = useState<"read" | "read-write">("read");
   const [credential, setCredential] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
@@ -96,6 +98,7 @@ function ApiKeysPanel({
       const result = await createApiKey({
         name: name.trim(),
         expiresInDays: expiry,
+        ...(access === "read-write" ? { access } : {}),
       });
       setCredential(result.credential);
       setCursor(undefined);
@@ -136,6 +139,7 @@ function ApiKeysPanel({
                 setCredential(null);
                 setName("");
                 setDays(30);
+                setAccess("read");
                 setCreateError("");
                 setCopyState("");
               }}
@@ -146,12 +150,12 @@ function ApiKeysPanel({
         </Group>
         <Text>
           {t(
-            "Personal read-only keys use the owner's current page and workspace permissions. Default expiry is 30 days, maximum 90 days.",
+            "Personal keys use the owner's current page and workspace permissions. Access is read-only by default. Default expiry is 30 days, maximum 90 days.",
           )}
         </Text>
         <Alert>
           {t(
-            "API keys do not bypass the Authentik gate. External automation needs separately approved machine access; browser SSO remains required here.",
+            "Only explicitly supported personal-key API routes bypass browser SSO. Key and security management still require an interactive browser session. External access depends on the approved proxy allowlist.",
           )}
         </Alert>
         {workspace && (
@@ -203,7 +207,13 @@ function ApiKeysPanel({
                         <Table.Tr key={key.id}>
                           <Table.Td>{key.name}</Table.Td>
                           <Table.Td>{key.creatorId}</Table.Td>
-                          <Table.Td>{t("Read-only")}</Table.Td>
+                          <Table.Td>
+                            {t(
+                              key.scopes.includes("write")
+                                ? "Read + write"
+                                : "Read-only",
+                            )}
+                          </Table.Td>
                           <Table.Td>{date(key.expiresAt)}</Table.Td>
                           <Table.Td>{date(key.lastUsedAt)}</Table.Td>
                           <Table.Td>
@@ -298,6 +308,26 @@ function ApiKeysPanel({
               }}
             >
               <Stack>
+                <Select
+                  label={t("Access")}
+                  value={access}
+                  data={[
+                    { value: "read", label: t("Read-only") },
+                    { value: "read-write", label: t("Read + write") },
+                  ]}
+                  allowDeselect={false}
+                  disabled={creating}
+                  onChange={(value) =>
+                    setAccess(value === "read-write" ? "read-write" : "read")
+                  }
+                />
+                {access === "read-write" && (
+                  <Alert color="orange">
+                    {t(
+                      "This key can create and update pages and upload new attachments wherever you can edit. It cannot delete, overwrite attachments, manage covers or change security settings. Existing keys are not upgraded.",
+                    )}
+                  </Alert>
+                )}
                 <TextInput
                   label={t("Name")}
                   value={name}

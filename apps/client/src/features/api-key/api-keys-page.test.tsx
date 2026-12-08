@@ -48,7 +48,7 @@ function show(workspace = false) {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const view = render(
-    <MantineProvider>
+    <MantineProvider env="test">
       <QueryClientProvider client={client}>
         <ApiKeysPage workspace={workspace} />
       </QueryClientProvider>
@@ -57,6 +57,7 @@ function show(workspace = false) {
   return { client, ...view };
 }
 beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn();
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: vi.fn(() => ({
@@ -85,11 +86,51 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("shows read-only scope, expiry and the unchanged Authentik boundary", async () => {
+it("shows read-only scope, expiry and the narrow browser SSO boundary", async () => {
   show();
   expect(await screen.findByText("Reader")).toBeTruthy();
-  expect(screen.getByText(/do not bypass the Authentik gate/i)).toBeTruthy();
+  expect(
+    screen.getByText(/explicitly supported personal-key API routes/i),
+  ).toBeTruthy();
   expect(screen.getByRole("button", { name: "New API key" })).toBeTruthy();
+});
+it("requires explicit read/write selection and warns before issuing a writer", async () => {
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "New API key" }));
+  fireEvent.change(await screen.findByLabelText(/^Name/), {
+    target: { value: "Writer" },
+  });
+  fireEvent.click(screen.getByRole("combobox", { name: "Access" }));
+  fireEvent.click(await screen.findByRole("option", { name: "Read + write" }));
+  expect(
+    screen.getByText(/can create and update pages and upload new attachments/i),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Create key" }));
+  await screen.findByLabelText("API key");
+  expect(mocks.create.mock.calls[0][0]).toEqual({
+    name: "Writer",
+    expiresInDays: 30,
+    access: "read-write",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByLabelText("API key")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "New API key" }));
+  expect(
+    (
+      (await screen.findByRole("combobox", {
+        name: "Access",
+      })) as HTMLInputElement
+    ).value,
+  ).toBe("Read-only");
+});
+it("displays persisted writer scopes accurately without allowing upgrades", async () => {
+  mocks.list.mockResolvedValue({
+    items: [{ ...record, scopes: ["read", "write"] }],
+    nextCursor: null,
+  });
+  show();
+  expect(await screen.findByText("Read + write")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /edit|upgrade/i })).toBeNull();
 });
 it("creates with bounded expiry and removes the one-time secret after dismissal", async () => {
   const { client } = show();

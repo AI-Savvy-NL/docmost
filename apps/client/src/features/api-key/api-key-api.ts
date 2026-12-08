@@ -26,6 +26,7 @@ export async function listApiKeys(
 export async function createApiKey(input: {
   name: string;
   expiresInDays: number;
+  access?: "read" | "read-write";
 }): Promise<{ key: ApiKeyRecord; credential: string }> {
   return (await api.post("/wikisavvy/api-keys/create", input)).data;
 }

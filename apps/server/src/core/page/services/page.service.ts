@@ -1398,6 +1398,15 @@ export class PageService {
     }
   }
 
+  async validateContentInput(
+    content: string | object,
+    format: ContentFormat,
+  ): Promise<void> {
+    this.validateDocumentContent(
+      await this.parseProsemirrorContent(content, format),
+    );
+  }
+
   private async parseProsemirrorContent(
     content: string | object,
     format: ContentFormat,

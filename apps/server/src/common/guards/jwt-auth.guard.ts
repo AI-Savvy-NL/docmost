@@ -22,6 +22,8 @@ import { EnvironmentService } from '../../integrations/environment/environment.s
 import { addDays } from 'date-fns';
 import { ApiKeyService } from '../../core/api-key/api-key.service';
 import { PERSONAL_API_KEY_READ } from '../decorators/personal-api-key-read.decorator';
+import { PERSONAL_API_KEY_WRITE } from '../decorators/personal-api-key-write.decorator';
+import { isPersonalApiKeyScopes } from '../helpers/personal-api-key-scopes';
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {
@@ -88,16 +90,19 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     }
 
     if (user.authType === JwtType.API_KEY && user.apiKey?.personal === true) {
-      const allowed = this.reflector.get<boolean>(
+      const read = !!this.reflector.get<boolean>(
         PERSONAL_API_KEY_READ,
+        ctx.getHandler(),
+      );
+      const write = !!this.reflector.get<boolean>(
+        PERSONAL_API_KEY_WRITE,
         ctx.getHandler(),
       );
       const scopes = user.apiKey.scopes;
       if (
-        !allowed ||
-        !Array.isArray(scopes) ||
-        scopes.length !== 1 ||
-        scopes[0] !== 'read'
+        !isPersonalApiKeyScopes(scopes) ||
+        read === write ||
+        (write && !scopes.includes('write'))
       ) {
         throw new ForbiddenException(
           'Personal API keys cannot access this endpoint',

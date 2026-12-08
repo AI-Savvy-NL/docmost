@@ -1,4 +1,5 @@
 import {
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -20,6 +21,10 @@ export class CreateApiKeyDto {
   @Min(1)
   @Max(90)
   expiresInDays?: number;
+
+  @IsOptional()
+  @IsIn(['read', 'read-write'])
+  access?: 'read' | 'read-write';
 }
 
 export class ListApiKeysDto {

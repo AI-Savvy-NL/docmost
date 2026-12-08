@@ -8,6 +8,7 @@ import {
   Inject,
   NotFoundException,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { PageService } from './services/page.service';
@@ -55,6 +56,7 @@ import {
 import { getPageTitle } from '../../common/helpers';
 import { ApiKeyScope } from '../../common/decorators/api-key-scope.decorator';
 import { PersonalApiKeyRead } from '../../common/decorators/personal-api-key-read.decorator';
+import { PersonalApiKeyWrite } from '../../common/decorators/personal-api-key-write.decorator';
 
 @UseGuards(JwtAuthGuard)
 @Controller('pages')
@@ -208,6 +210,7 @@ export class PageController {
   @HttpCode(HttpStatus.OK)
   @Post('create')
   @OAuthScope('write')
+  @PersonalApiKeyWrite()
   async create(
     @Body() createPageDto: CreatePageDto,
     @AuthUser() user: User,
@@ -279,10 +282,24 @@ export class PageController {
   @HttpCode(HttpStatus.OK)
   @Post('update')
   @OAuthScope('write')
-  async update(@Body() updatePageDto: UpdatePageDto, @AuthUser() user: User) {
+  @PersonalApiKeyWrite()
+  async update(
+    @Body() updatePageDto: UpdatePageDto,
+    @AuthUser() user: User,
+    @Req() request?: any,
+  ) {
+    const personal = request?.user?.apiKey?.personal === true;
+    if (
+      personal &&
+      (updatePageDto.coverPhoto !== undefined ||
+        updatePageDto.coverPosition !== undefined)
+    )
+      throw new BadRequestException(
+        'Personal API keys cannot manage page covers',
+      );
     const page = await this.pageRepo.findById(updatePageDto.pageId);
 
-    if (!page) {
+    if (!page || (personal && page.deletedAt)) {
       throw new NotFoundException('Page not found');
     }
 
@@ -290,6 +307,13 @@ export class PageController {
       page,
       user,
     );
+
+    if (personal && updatePageDto.content !== undefined) {
+      await this.pageService.validateContentInput(
+        updatePageDto.content,
+        updatePageDto.format,
+      );
+    }
 
     const updatedPage = await this.pageService.update(
       page,

@@ -15,6 +15,10 @@ import {
   up,
   down,
 } from '../../database/migrations/20261128T080000-wikisavvy-personal-api-keys';
+import {
+  up as writeScopes,
+  down as removeWriteScopes,
+} from '../../database/migrations/20261129T180000-wikisavvy-personal-api-key-writes';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   Controller,
@@ -36,6 +40,7 @@ import { sign } from 'jsonwebtoken';
 import { ApiKeyController } from './api-key.controller';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PersonalApiKeyRead } from '../../common/decorators/personal-api-key-read.decorator';
+import { PersonalApiKeyWrite } from '../../common/decorators/personal-api-key-write.decorator';
 import { JwtStrategy } from '../auth/strategies/jwt.strategy';
 import { EnvironmentService } from '../../integrations/environment/environment.service';
 import { UserRepo } from '../../database/repos/user/user.repo';
@@ -54,6 +59,9 @@ class ReadFixture {
   }
   @Post('mutation') mutation() {
     return { mutation: true };
+  }
+  @Post('write') @PersonalApiKeyWrite() write() {
+    return { write: true };
   }
   @Get('unmarked') unmarked() {
     return { read: true };
@@ -151,6 +159,7 @@ integration('Personal API keys with isolated PostgreSQL', () => {
     await metadata(db);
     await scopes(db);
     await up(db);
+    await writeScopes(db);
     const users = {
       findById: (id: string, workspace: string) =>
         db
@@ -278,6 +287,40 @@ integration('Personal API keys with isolated PostgreSQL', () => {
       .select('lastUsedAt')
       .executeTakeFirstOrThrow();
     expect(row.lastUsedAt instanceof Date).toBe(true);
+  });
+  it('issues opt-in read/write scopes without changing existing read-only keys', async () => {
+    const reader = await create();
+    const writer = await service.create(member, {
+      name: 'Writer',
+      access: 'read-write',
+    } as any);
+    expect(writer.key.scopes).toEqual(['read', 'write']);
+    expect(
+      (await service.authenticate(writer.credential, workspaceId)).apiKey
+        .scopes,
+    ).toEqual(['read', 'write']);
+    expect(
+      (await service.authenticate(reader.credential, workspaceId)).apiKey
+        .scopes,
+    ).toEqual(['read']);
+    expect(
+      JSON.stringify(audit.log.mock.calls).includes(writer.credential),
+    ).toBe(false);
+    await service.revoke(member, writer.key.id);
+    await rejectsKey(writer.credential);
+  });
+  it.each(
+    ['write', 'admin', '', null, ['read', 'write']].map((access) => ({
+      access,
+    })),
+  )('rejects invalid access mode $access', async ({ access }) => {
+    let refused = false;
+    try {
+      await service.create(member, { name: 'Invalid', access } as any);
+    } catch (error) {
+      refused = error instanceof BadRequestException;
+    }
+    expect(refused).toBe(true);
   });
   it.each([0, -1, 91, 1.5, NaN])('refuses invalid expiry %s', async (days) => {
     await expect(
@@ -494,13 +537,13 @@ integration('Personal API keys with isolated PostgreSQL', () => {
     ).toBe(3);
     expect(JSON.stringify(first).includes('credentialHash')).toBe(false);
   });
-  it('constrains hashed credentials to read scope and bounded lifetime metadata', async () => {
+  it('constrains hashed credentials to canonical scopes and bounded lifetime metadata', async () => {
     const result = await create();
     let refused = false;
     try {
       await db
         .updateTable('apiKeys')
-        .set({ scopes: JSON.stringify(['read', 'write']) })
+        .set({ scopes: JSON.stringify(['write']) })
         .where('id', '=', result.key.id)
         .execute();
     } catch {
@@ -508,6 +551,69 @@ integration('Personal API keys with isolated PostgreSQL', () => {
     }
     expect(refused).toBe(true);
   });
+  it.each(
+    [
+      [],
+      ['write'],
+      ['write', 'read'],
+      ['read', 'read'],
+      ['read', 'write', 'admin'],
+    ].map((scopes) => ({ scopes })),
+  )(
+    'rejects noncanonical persisted scope arrays $scopes',
+    async ({ scopes }) => {
+      const reader = await create();
+      let refused = false;
+      try {
+        await db
+          .updateTable('apiKeys')
+          .set({ scopes: sql`${sql.lit(JSON.stringify(scopes))}::jsonb` })
+          .where('id', '=', reader.key.id)
+          .execute();
+      } catch {
+        refused = true;
+      }
+      expect(refused).toBe(true);
+      expect(
+        (await service.authenticate(reader.credential, workspaceId)).apiKey
+          .scopes,
+      ).toEqual(['read']);
+    },
+  );
+  it('preserves reader credentials across write migration reversal and reapplication', async () => {
+    const reader = await create();
+    await removeWriteScopes(db);
+    expect(
+      (await service.authenticate(reader.credential, workspaceId)).apiKey
+        .scopes,
+    ).toEqual(['read']);
+    await writeScopes(db);
+    expect(
+      (await service.authenticate(reader.credential, workspaceId)).apiKey
+        .scopes,
+    ).toEqual(['read']);
+  });
+  it.each([false, true])(
+    'refuses removing write scopes while write records exist (revoked=%s)',
+    async (revoked) => {
+      const writer = await service.create(member, {
+        name: 'Writer',
+        access: 'read-write',
+      });
+      if (revoked) await service.revoke(member, writer.key.id);
+      let refused = false;
+      try {
+        await removeWriteScopes(db);
+      } catch {
+        refused = true;
+      }
+      expect(refused).toBe(true);
+      expect((await service.list(member, {})).items[0].scopes).toEqual([
+        'read',
+        'write',
+      ]);
+    },
+  );
   it('refuses schema reversal while independent credential records exist', async () => {
     await create();
     let refused = false;
@@ -520,6 +626,49 @@ integration('Personal API keys with isolated PostgreSQL', () => {
     expect((await service.list(member, {})).items).toHaveLength(1);
   });
   describe('HTTP with real JWT strategy and personal-key guard', () => {
+    it('requires explicit writer opt-in and never grants unmarked or session-only access', async () => {
+      const reader = await create();
+      const response = await http('wikisavvy/api-keys/create', session(), {
+        name: 'Writer',
+        access: 'read-write',
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().key.scopes).toEqual(['read', 'write']);
+      const credential = response.json().credential;
+      expect(
+        (await http('key-fixture/write', reader.credential)).statusCode,
+      ).toBe(403);
+      expect((await http('key-fixture/write', credential)).statusCode).toBe(
+        201,
+      );
+      expect((await http('key-fixture/read', credential)).statusCode).toBe(201);
+      for (const path of [
+        'key-fixture/mutation',
+        'wikisavvy/api-keys',
+        'wikisavvy/api-keys/create',
+        'wikisavvy/api-keys/revoke',
+      ])
+        expect((await http(path, credential)).statusCode).toBe(403);
+      expect(
+        (await http('key-fixture/write', credential, {}, otherWorkspaceId))
+          .statusCode,
+      ).toBe(401);
+      await service.revoke(member, response.json().key.id);
+      expect((await http('key-fixture/write', credential)).statusCode).toBe(
+        401,
+      );
+    });
+    it.each(['write', 'admin', '', null, []].map((access) => ({ access })))(
+      'rejects invalid HTTP access mode $access',
+      async ({ access }) => {
+        const response = await http('wikisavvy/api-keys/create', session(), {
+          name: 'Invalid',
+          access,
+        });
+        expect(response.statusCode).toBe(400);
+        expect((await service.list(member, {})).items).toHaveLength(0);
+      },
+    );
     it('constructs the actual global module and its guarded controller dependency graph', async () => {
       const providers = [
         { provide: KYSELY_MODULE_CONNECTION_TOKEN(), useValue: db },

@@ -18,6 +18,7 @@ import {
 } from '../../integrations/audit/audit.service';
 import { AuditEvent, AuditResource } from '../../common/events/audit-events';
 import { JwtType } from '../auth/dto/jwt-payload';
+import { isPersonalApiKeyScopes } from '../../common/helpers/personal-api-key-scopes';
 
 type Actor = { id: string; workspaceId: string };
 type ListOptions = { limit?: number; cursor?: string };
@@ -71,7 +72,21 @@ export class ApiKeyService {
     return user;
   }
 
-  async create(actor: Actor, input: { name: string; expiresInDays?: number }) {
+  async create(
+    actor: Actor,
+    input: {
+      name: string;
+      expiresInDays?: number;
+      access?: 'read' | 'read-write';
+    },
+  ) {
+    if (
+      input.access !== undefined &&
+      input.access !== 'read' &&
+      input.access !== 'read-write'
+    )
+      throw new BadRequestException('Invalid API-key access mode');
+    const scopes = input.access === 'read-write' ? ['read', 'write'] : ['read'];
     const name = typeof input.name === 'string' ? input.name.trim() : '';
     const days = input.expiresInDays === undefined ? 30 : input.expiresInDays;
     if (
@@ -97,7 +112,10 @@ export class ApiKeyService {
           creatorId: actor.id,
           workspaceId: actor.workspaceId,
           credentialHash: digest(credential),
-          scopes: sql`'["read"]'::jsonb`,
+          scopes:
+            input.access === 'read-write'
+              ? sql`'["read","write"]'::jsonb`
+              : sql`'["read"]'::jsonb`,
           createdAt: issued,
           expiresAt: new Date(+issued + days * 86400000),
         })
@@ -108,7 +126,7 @@ export class ApiKeyService {
       event: AuditEvent.API_KEY_CREATED,
       resourceType: AuditResource.API_KEY,
       resourceId: id,
-      metadata: { scopes: ['read'], expiresAt: key.expiresAt.toISOString() },
+      metadata: { scopes, expiresAt: key.expiresAt.toISOString() },
     });
     return { key: { ...key, canRevoke: true }, credential };
   }
@@ -185,12 +203,7 @@ export class ApiKeyService {
       .where('deletedAt', 'is', null)
       .where('expiresAt', '>', new Date())
       .executeTakeFirst();
-    if (
-      !key ||
-      !Array.isArray(key.scopes) ||
-      key.scopes.length !== 1 ||
-      key.scopes[0] !== 'read'
-    )
+    if (!key || !isPersonalApiKeyScopes(key.scopes))
       throw new UnauthorizedException();
     const [user, workspace] = await Promise.all([
       this.users.findById(key.creatorId, workspaceId),
@@ -213,15 +226,19 @@ export class ApiKeyService {
       .where('workspaceId', '=', workspaceId)
       .where('deletedAt', 'is', null)
       .where('expiresAt', '>', new Date())
-      .returning(['id', 'expiresAt'])
+      .returning(['id', 'expiresAt', 'scopes'])
       .executeTakeFirst();
-    if (!active || +active.expiresAt <= Date.now())
+    if (
+      !active ||
+      +active.expiresAt <= Date.now() ||
+      !isPersonalApiKeyScopes(active.scopes)
+    )
       throw new UnauthorizedException();
     return {
       user,
       workspace,
       authType: JwtType.API_KEY,
-      apiKey: { id: key.id, scopes: ['read'], personal: true },
+      apiKey: { id: key.id, scopes: active.scopes, personal: true },
     };
   }
 }

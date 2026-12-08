@@ -72,6 +72,7 @@ try {
         : [
             "src/core/api-key/api-key.integration.spec.ts",
             "src/core/api-key/api-key-search.spec.ts",
+            "src/core/api-key/api-key-write-controllers.spec.ts",
             "src/common/guards/personal-api-key.guard.spec.ts",
             "src/common/guards/jwt-auth.guard.spec.ts",
             "src/common/guards/api-key-read-routes.spec.ts",

@@ -63,6 +63,17 @@ function address(port) {
   assert.match(result, /^127\.0\.0\.1:\d+$/);
   return result;
 }
+function storedFilesFingerprint() {
+  const result = docker([
+    "exec",
+    names.app,
+    "node",
+    "-e",
+    "const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');function walk(dir){return fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>{const p=path.join(dir,e.name);return e.isDirectory()?walk(p):[[p,crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')]];});}console.log(JSON.stringify(walk('/app/data/storage').sort((a,b)=>a[0].localeCompare(b[0]))));",
+  ]);
+  assert.equal(result.status, 0, "Fixture storage inventory failed");
+  return result.stdout.trim();
+}
 try {
   start(
     names.db,
@@ -121,6 +132,8 @@ try {
       "CLOUD=false",
       "-e",
       "NODE_ENV=production",
+      "-e",
+      "FILE_UPLOAD_SIZE_LIMIT=16kb",
       runtime.image,
     ],
     {
@@ -298,6 +311,356 @@ try {
   );
   check(suggestions.users.length === 0 && suggestions.groups.length === 0);
   check(suggestions.pages.some((row) => row.id === page.id));
+  async function uploadFor(auth, pageId, payload = png, extra = {}) {
+    const form = new FormData();
+    form.append("pageId", pageId);
+    for (const [key, value] of Object.entries(extra)) form.append(key, value);
+    form.append(
+      "file",
+      new Blob([payload], { type: "image/png" }),
+      "writer.png",
+    );
+    lastRequest = { path: "files/upload", method: "POST" };
+    const response = await fetch(`${origin}/api/files/upload`, {
+      method: "POST",
+      headers: {
+        ...(auth.cookie ? { cookie: auth.cookie } : {}),
+        ...(auth.key ? { authorization: `Bearer ${auth.key}` } : {}),
+      },
+      body: form,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    lastRequest.status = response.status;
+    return response;
+  }
+  stage = "opt-in writer scopes never override current content permissions";
+  const writer = await success(
+    "wikisavvy/api-keys/create",
+    { name: "Native writer", access: "read-write" },
+    memberAuth,
+  );
+  const writerAuth = { key: writer.credential };
+  check(JSON.stringify(writer.key.scopes) === '["read","write"]');
+  check(
+    (
+      await request(
+        "pages/create",
+        { title: "Denied", spaceId: space.id },
+        writerAuth,
+      )
+    ).status === 403,
+  );
+  check(
+    (
+      await request(
+        "pages/update",
+        { pageId: page.id, title: "Denied" },
+        writerAuth,
+      )
+    ).status === 403,
+  );
+  check((await uploadFor(writerAuth, page.id)).status === 403);
+  await db`update space_members set role='writer' where space_id=${space.id} and user_id=${memberId}`;
+  check(
+    (
+      await request(
+        "pages/update",
+        { pageId: page.id, title: "Denied" },
+        keyAuth,
+      )
+    ).status === 403,
+  );
+  check((await uploadFor(keyAuth, page.id)).status === 403);
+  const written = await success(
+    "pages/create",
+    {
+      title: "Writer-created page",
+      spaceId: space.id,
+      content: "Initial writer content",
+      format: "markdown",
+    },
+    writerAuth,
+  );
+  const writtenReadback = await success(
+    "pages/info",
+    { pageId: written.id },
+    writerAuth,
+  );
+  check(
+    written.creatorId === memberId &&
+      JSON.stringify(writtenReadback.content).includes(
+        "Initial writer content",
+      ),
+  );
+  const child = await success(
+    "pages/create",
+    { title: "Writer child", spaceId: space.id, parentPageId: written.id },
+    writerAuth,
+  );
+  check(child.parentPageId === written.id);
+  stage = "writer updates use the real collaborative content pipeline";
+  for (const [operation, content] of [
+    ["append", "Appended via key"],
+    ["prepend", "Prepended via key"],
+    ["replace", "Replacement via key"],
+  ]) {
+    await success(
+      "pages/update",
+      { pageId: written.id, content, operation, format: "markdown" },
+      writerAuth,
+    );
+    await waitForReady(async () =>
+      String(
+        (await db`select text_content from pages where id=${written.id}`)[0]
+          .text_content,
+      ).includes(content),
+    );
+    const read = await success(
+      "pages/info",
+      { pageId: written.id },
+      writerAuth,
+    );
+    check(JSON.stringify(read.content).includes(content));
+    if (operation === "replace")
+      check(!JSON.stringify(read.content).includes("Initial writer content"));
+  }
+  const renamed = await success(
+    "pages/update",
+    { pageId: written.id, title: "Updated by writer", icon: "📝" },
+    writerAuth,
+  );
+  check(renamed.title === "Updated by writer" && renamed.icon === "📝");
+  check(
+    (
+      await request(
+        "pages/update",
+        {
+          pageId: written.id,
+          title: "Must not change",
+          content: { type: "unknown" },
+          operation: "replace",
+          format: "json",
+        },
+        writerAuth,
+      )
+    ).status === 400,
+  );
+  check(
+    (await success("pages/info", { pageId: written.id }, writerAuth)).title ===
+      renamed.title,
+  );
+  for (const fields of [{ coverPhoto: null }, { coverPosition: 0 }])
+    check(
+      (
+        await request(
+          "pages/update",
+          { pageId: written.id, ...fields },
+          writerAuth,
+        )
+      ).status === 400,
+    );
+  stage =
+    "new page attachments retain size limits and reject destructive upload modes";
+  const writerUpload = await uploadFor(writerAuth, written.id);
+  check(writerUpload.status === 200);
+  const writerUploaded = await writerUpload.json();
+  const writerFile = writerUploaded.data ?? writerUploaded;
+  const writerBytes = await request(
+    `files/${writerFile.id}/writer.png`,
+    {},
+    writerAuth,
+    "GET",
+  );
+  check(
+    writerBytes.status === 200 &&
+      Buffer.from(await writerBytes.arrayBuffer()).equals(png),
+  );
+  const attachmentCount = +(
+    await db`select count(*) as count from attachments`
+  )[0].count;
+  const storageBeforeRejectedUploads = storedFilesFingerprint();
+  check(
+    (
+      await uploadFor(writerAuth, written.id, png, {
+        attachmentId: writerFile.id,
+      })
+    ).status === 400,
+  );
+  check(
+    (await uploadFor(writerAuth, written.id, png, { type: "page-cover" }))
+      .status === 400,
+  );
+  check(
+    (
+      await uploadFor(
+        writerAuth,
+        written.id,
+        Buffer.concat([png, Buffer.alloc(17 * 1024)]),
+      )
+    ).status === 413,
+  );
+  check(
+    +(await db`select count(*) as count from attachments`)[0].count ===
+      attachmentCount,
+  );
+  check(storedFilesFingerprint() === storageBeforeRejectedUploads);
+  for (const path of [
+    "pages/delete",
+    "pages/move",
+    "wikisavvy/api-keys",
+    "wikisavvy/api-keys/create",
+    "wikisavvy/api-keys/revoke",
+    "templates/create",
+  ])
+    check(
+      (await request(path, { pageId: written.id }, writerAuth)).status === 403,
+    );
+  check(
+    (
+      await request(
+        "pages/update",
+        { pageId: written.id, title: "Denied mixed auth" },
+        { ...ownerAuth, ...writerAuth },
+      )
+    ).status === 401,
+  );
+  stage =
+    "writer grants follow live restricted-page and cross-workspace boundaries";
+  const writerAccess = randomUUID();
+  await db`insert into page_access (id,page_id,workspace_id,space_id,access_level,creator_id)
+    values (${writerAccess},${written.id},${workspace.id},${space.id},'restricted',${owner.id})`;
+  await db`insert into page_permissions (page_access_id,user_id,role,added_by_id) values (${writerAccess},${owner.id},'writer',${owner.id})`;
+  check(
+    (
+      await request(
+        "pages/update",
+        { pageId: written.id, title: "Denied" },
+        writerAuth,
+      )
+    ).status === 403,
+  );
+  check(
+    (
+      await request(
+        "pages/create",
+        { parentPageId: written.id, spaceId: space.id },
+        writerAuth,
+      )
+    ).status === 403,
+  );
+  check((await uploadFor(writerAuth, written.id)).status === 403);
+  await db`insert into page_permissions (page_access_id,user_id,role,added_by_id) values (${writerAccess},${memberId},'reader',${owner.id})`;
+  check(
+    (await request("pages/info", { pageId: written.id }, writerAuth)).status ===
+      200,
+  );
+  check(
+    (
+      await request(
+        "pages/update",
+        { pageId: written.id, title: "Denied" },
+        writerAuth,
+      )
+    ).status === 403,
+  );
+  await db`update page_permissions set role='writer' where page_access_id=${writerAccess} and user_id=${memberId}`;
+  check(
+    (
+      await request(
+        "pages/update",
+        { pageId: written.id, title: "Live writer grant" },
+        writerAuth,
+      )
+    ).status === 200,
+  );
+  await db`delete from page_permissions where page_access_id=${writerAccess} and user_id=${memberId}`;
+  check(
+    (
+      await request(
+        "pages/update",
+        { pageId: written.id, title: "Revoked grant" },
+        writerAuth,
+      )
+    ).status === 403,
+  );
+  const foreignWorkspace = randomUUID(),
+    foreignSpace = randomUUID(),
+    foreignPage = randomUUID();
+  await db`insert into workspaces(id,name,hostname) values (${foreignWorkspace},'Foreign fixture','foreign-key-fixture')`;
+  await db`insert into spaces(id,name,slug,workspace_id) values (${foreignSpace},'Foreign fixture','foreign-fixture',${foreignWorkspace})`;
+  await db`insert into pages(id,slug_id,title,space_id,workspace_id) values (${foreignPage},${randomUUID()},'Foreign fixture',${foreignSpace},${foreignWorkspace})`;
+  check(
+    [403, 404].includes(
+      (
+        await request(
+          "pages/create",
+          { spaceId: foreignSpace, title: "Denied" },
+          writerAuth,
+        )
+      ).status,
+    ),
+  );
+  check(
+    [403, 404].includes(
+      (
+        await request(
+          "pages/update",
+          { pageId: foreignPage, title: "Denied" },
+          writerAuth,
+        )
+      ).status,
+    ),
+  );
+  check([403, 404].includes((await uploadFor(writerAuth, foreignPage)).status));
+  check(
+    +(
+      await db`select count(*) as count from pages where workspace_id=${foreignWorkspace}`
+    )[0].count === 1,
+  );
+  await db`update pages set deleted_at=now() where id=${written.id}`;
+  check(
+    (
+      await request(
+        "pages/update",
+        { pageId: written.id, title: "Deleted" },
+        writerAuth,
+      )
+    ).status === 404,
+  );
+  check((await uploadFor(writerAuth, written.id)).status === 404);
+  stage =
+    "writer expiry and revocation remain immediate and readers stay unchanged";
+  const expiringWriter = await success(
+    "wikisavvy/api-keys/create",
+    { name: "Expiring writer", access: "read-write" },
+    memberAuth,
+  );
+  await db`update api_keys set expires_at=clock_timestamp() where id=${expiringWriter.key.id}`;
+  check(
+    (
+      await request(
+        "pages/create",
+        { spaceId: space.id },
+        { key: expiringWriter.credential },
+      )
+    ).status === 401,
+  );
+  await success(
+    "wikisavvy/api-keys/revoke",
+    { keyId: writer.key.id },
+    memberAuth,
+  );
+  check(
+    (await request("pages/create", { spaceId: space.id }, writerAuth))
+      .status === 401,
+  );
+  check(
+    JSON.stringify(
+      (await db`select scopes from api_keys where id=${minted.key.id}`)[0]
+        .scopes,
+    ) === '["read"]',
+  );
+  await db`update space_members set role='reader' where space_id=${space.id} and user_id=${memberId}`;
   stage = "live restriction and grant revocation";
   const access = randomUUID();
   await db`insert into page_access (id,page_id,workspace_id,space_id,access_level,creator_id)
